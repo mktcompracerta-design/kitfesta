@@ -1,4 +1,6 @@
 (function () {
+  'use strict';
+
   var pixelId = '1825865638678623';
   var endpoint = '/api/capi';
   var products = {
@@ -22,17 +24,124 @@
     }
   };
   var tracked = {};
+  var collectedParams = {};
 
   function uuid() {
-    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
     return 'evt_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
   }
 
   function getCookie(name) {
     var escaped = name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&');
     var match = document.cookie.match(new RegExp('(?:^|; )' + escaped + '=([^;]*)'));
-    return match ? decodeURIComponent(match[1]) : '';
+    if (!match) return '';
+    try { return decodeURIComponent(match[1]); }
+    catch (_) { return match[1]; }
   }
+
+  function isValidIp(value) {
+    if (!value || typeof value !== 'string') return false;
+    var ip = value.trim();
+    // Conservative format check; the server SDK validates and selects the final value.
+    return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) || /^[0-9a-fA-F:]+$/.test(ip) && ip.indexOf(':') !== -1;
+  }
+
+  async function fetchIp(url, timeoutMs) {
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+    try {
+      var response = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller ? controller.signal : undefined
+      });
+      if (!response.ok) return '';
+      var value = (await response.text()).trim();
+      return isValidIp(value) ? value : '';
+    } catch (_) {
+      return '';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function getClientIpAddress() {
+    // Per Meta's example, try IPv6-capable api64 first, then fall back to IPv4.
+    var ipv6Preferred = await fetchIp('https://api64.ipify.org', 1200);
+    if (ipv6Preferred) return ipv6Preferred;
+    return await fetchIp('https://api.ipify.org', 900);
+  }
+
+  function loadScript(url, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        script.onload = null;
+        script.onerror = null;
+        if (script.parentNode) script.parentNode.removeChild(script);
+        reject(new Error('parameter_builder_load_timeout'));
+      }, timeoutMs || 1800);
+      function finish(error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        script.onload = null;
+        script.onerror = null;
+        if (error) reject(error);
+        else resolve();
+      }
+      script.src = url;
+      script.async = true;
+      script.onload = function () { finish(); };
+      script.onerror = function () { finish(new Error('parameter_builder_load_failed')); };
+      document.head.appendChild(script);
+    });
+  }
+
+  async function loadParameterBuilderSdk() {
+    if (window.clientParamBuilder) return true;
+    var primary = 'https://cdn.jsdelivr.net/npm/meta-capi-param-builder-clientjs@1.3.3/dist/clientParamBuilder.bundle.js';
+    var fallback = 'https://unpkg.com/meta-capi-param-builder-clientjs@1.3.3/dist/clientParamBuilder.bundle.js';
+    try {
+      await loadScript(primary, 1800);
+    } catch (_) {
+      try { await loadScript(fallback, 1500); }
+      catch (_) { return false; }
+    }
+    return !!window.clientParamBuilder;
+  }
+
+  async function collectMetaParameters() {
+    try {
+      await loadParameterBuilderSdk();
+      var sdk = window.clientParamBuilder;
+      if (!sdk || typeof sdk.processAndCollectAllParams !== 'function') {
+        return {
+          _fbc: getCookie('_fbc'),
+          _fbp: getCookie('_fbp'),
+          _fbi: getCookie('_fbi')
+        };
+      }
+
+      // Call once on landing-page load. The SDK persists _fbc, _fbp and _fbi cookies.
+      var result = await sdk.processAndCollectAllParams(window.location.href, getClientIpAddress);
+      collectedParams = result || {};
+      return collectedParams;
+    } catch (_) {
+      return {
+        _fbc: getCookie('_fbc'),
+        _fbp: getCookie('_fbp'),
+        _fbi: getCookie('_fbi')
+      };
+    }
+  }
+
+  // Start collecting on page load, before down-funnel actions can happen.
+  var paramsReady = collectMetaParameters();
 
   function paramsObject() {
     var p = new URLSearchParams(window.location.search);
@@ -47,13 +156,6 @@
       sessionStorage.setItem('mf_tracking_params', JSON.stringify(out));
     } catch (_) {}
     return out;
-  }
-
-  function buildFbc(params) {
-    var cookieFbc = getCookie('_fbc');
-    if (cookieFbc) return cookieFbc;
-    if (!params.fbclid) return '';
-    return 'fb.1.' + Math.floor(Date.now() / 1000) + '.' + params.fbclid;
   }
 
   function ensurePixel() {
@@ -74,19 +176,24 @@
       s = b.getElementsByTagName(e)[0];
       s.parentNode.insertBefore(t, s);
     }(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
-    fbq('init', pixelId);
+    window.fbq('init', pixelId);
   }
 
-  function capi(eventName, eventId, customData) {
+  async function capi(eventName, eventId, customData) {
+    var metaParams = await paramsReady;
     var params = paramsObject();
     var body = {
       event_name: eventName,
       event_id: eventId,
       event_source_url: window.location.href,
-      fbp: getCookie('_fbp'),
-      fbc: buildFbc(params),
+      // These are SDK-collected values and also serve as a fallback if a browser
+      // blocks first-party cookies from being attached to the API request.
+      fbc: (metaParams && metaParams._fbc) || getCookie('_fbc'),
+      fbp: (metaParams && metaParams._fbp) || getCookie('_fbp'),
+      client_ip_address: (metaParams && metaParams._fbi) || getCookie('_fbi'),
       custom_data: Object.assign({}, customData || {}, params)
     };
+
     return fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -99,10 +206,12 @@
   function track(eventName, customData, onceKey) {
     if (onceKey && tracked[onceKey]) return Promise.resolve();
     if (onceKey) tracked[onceKey] = true;
+
     ensurePixel();
     var eventId = uuid();
     if (window.fbq) {
-      fbq('trackSingle', pixelId, eventName, customData || {}, { eventID: eventId });
+      // Same eventID is used in browser Pixel and server CAPI for deduplication.
+      window.fbq('trackSingle', pixelId, eventName, customData || {}, { eventID: eventId });
     }
     return capi(eventName, eventId, customData || {});
   }
@@ -143,6 +252,7 @@
       done = true;
       window.location.href = destination;
     };
+
     track('InitiateCheckout', {
       content_ids: selected.content_ids,
       content_name: selected.content_name,
@@ -150,7 +260,9 @@
       currency: selected.currency,
       value: selected.value
     }).finally(go);
-    setTimeout(go, 700);
+
+    // Safety fallback: do not leave the visitor stuck if tracking is blocked.
+    setTimeout(go, 2200);
   }, true);
 
   ensurePixel();
