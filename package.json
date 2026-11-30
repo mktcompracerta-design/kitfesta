@@ -1,0 +1,12 @@
+{
+  "name": "mae-festeira-tracking",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Landing page Mãe Festeira with Meta Conversions API parameter builder",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "capi-param-builder-nodejs": "1.3.2"
+  }
+}
