@@ -1,0 +1,10 @@
+CONFIGURACAO DOS PRECOS
+
+- Pacote Basico: R$ 9,99 (checkout offer_id=1).
+- Upgrade exibido apos clicar em QUERO O BASICO: R$ 14,90 (checkout sem offer_id).
+- Pacote Premium completo: R$ 19,90 (checkout offer_id=2).
+
+O botao QUERO O BASICO abre a oferta modal de upgrade. Na modal, aceitar o upgrade leva ao checkout de R$ 14,90; recusar leva ao checkout basico de R$ 9,99.
+O botao QUERO TUDO LIBERADO AGORA leva ao pacote Premium de R$ 19,90.
+
+Os eventos InitiateCheckout da Meta/CAPI enviam value 9.99, 14.90 ou 19.90 conforme a escolha.
