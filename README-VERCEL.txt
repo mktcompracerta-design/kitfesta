@@ -25,7 +25,7 @@ IMPORTANTE
 
 CHECKLIST APÓS PUBLICAR
 - Abrir a URL raiz e confirmar que a página aparece.
-- Abrir DevTools > Network e conferir js/app.js, fonts/dmsans.woff2 e images/hero-poster.webp com status 200.
+- Abrir DevTools > Network e conferir js/index-CB9zrCVA.js com status 200.
 - Conferir imagens em /images/ com status 200.
 - Fazer um teste controlado e verificar /api/capi com status 200 após configurar o token.
 - Conferir os eventos no Gerenciador de Eventos da Meta.
