@@ -1,6 +1,20 @@
 const { isIP } = require('node:net');
 
 const PIXEL_ID = process.env.META_PIXEL_ID || '1825865638678623';
+const PIXEL_ID_2 = process.env.META_PIXEL_ID_2 || '1141114062136247';
+
+// Each pixel receives the same event (same event_id) with its own access token.
+function getPixelTargets() {
+  const targets = [];
+  const add = (id, token) => {
+    id = String(id || '').trim();
+    token = String(token || '').trim();
+    if (id && token && !targets.some((t) => t.id === id)) targets.push({ id, token });
+  };
+  add(PIXEL_ID, process.env.META_CAPI_ACCESS_TOKEN);
+  add(PIXEL_ID_2, process.env.META_CAPI_ACCESS_TOKEN_2);
+  return targets;
+}
 const GRAPH_API_VERSION = process.env.META_GRAPH_API_VERSION || 'v27.0';
 const ALLOWED_EVENTS = new Set(['PageView', 'ViewContent', 'InitiateCheckout']);
 
@@ -108,8 +122,8 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  const accessToken = process.env.META_CAPI_ACCESS_TOKEN;
-  if (!accessToken) {
+  const targets = getPixelTargets();
+  if (!targets.length) {
     return res.status(500).json({ ok: false, error: 'missing_access_token' });
   }
 
@@ -129,9 +143,10 @@ module.exports = async function handler(req, res) {
 
   let ParamBuilder;
   try {
-    ({ ParamBuilder } = require('capi-param-builder'));
+    ({ ParamBuilder } = require('capi-param-builder-nodejs'));
   } catch (_) {
-    return res.status(500).json({ ok: false, error: 'missing_meta_parameter_builder_dependency' });
+    try { ({ ParamBuilder } = require('capi-param-builder')); }
+    catch (__) { return res.status(500).json({ ok: false, error: 'missing_meta_parameter_builder_dependency' }); }
   }
 
   let builder;
@@ -217,22 +232,24 @@ module.exports = async function handler(req, res) {
     payload.test_event_code = suppliedTestCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   }
 
-  const url = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${encodeURIComponent(PIXEL_ID)}/events`);
-  url.searchParams.set('access_token', accessToken);
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(8000)
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return res.status(502).json({ ok: false, meta_status: response.status, error: result.error?.message || 'meta_api_error' });
+  const results = await Promise.all(targets.map(async (target) => {
+    const url = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${encodeURIComponent(target.id)}/events`);
+    url.searchParams.set('access_token', target.token);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000)
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) return { pixel_id: target.id, ok: false, meta_status: response.status, error: result.error?.message || 'meta_api_error' };
+      return { pixel_id: target.id, ok: true, events_received: result.events_received ?? 1 };
+    } catch (error) {
+      return { pixel_id: target.id, ok: false, error: error.name === 'TimeoutError' ? 'meta_api_timeout' : 'meta_api_unavailable' };
     }
-    return res.status(200).json({ ok: true, event_id: eventId, events_received: result.events_received ?? 1 });
-  } catch (error) {
-    return res.status(502).json({ ok: false, error: error.name === 'TimeoutError' ? 'meta_api_timeout' : 'meta_api_unavailable' });
-  }
+  }));
+
+  const anyOk = results.some((r) => r.ok);
+  return res.status(anyOk ? 200 : 502).json({ ok: anyOk, event_id: eventId, pixels: results });
 };

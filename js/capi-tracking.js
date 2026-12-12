@@ -1,7 +1,9 @@
 (function () {
   'use strict';
 
-  var pixelId = '1825865638678623';
+  // Pixel 1: conta de anúncio anterior. Pixel 2: conta de anúncio nova.
+  var pixelIds = ['1825865638678623', '1141114062136247'];
+  var pixelInit = {};
   var endpoint = '/api/capi';
   var products = {
     basic: {
@@ -159,8 +161,7 @@
   }
 
   function ensurePixel() {
-    if (window.fbq) return;
-    !function (f, b, e, v, n, t, s) {
+    if (!window.fbq) !function (f, b, e, v, n, t, s) {
       if (f.fbq) return;
       n = f.fbq = function () {
         n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
@@ -176,7 +177,12 @@
       s = b.getElementsByTagName(e)[0];
       s.parentNode.insertBefore(t, s);
     }(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
-    window.fbq('init', pixelId);
+    // Initialize every pixel once, even if another script (e.g. UTMify) already created fbq.
+    pixelIds.forEach(function (id) {
+      if (pixelInit[id]) return;
+      pixelInit[id] = true;
+      window.fbq('init', id);
+    });
   }
 
   async function capi(eventName, eventId, customData) {
@@ -211,7 +217,9 @@
     var eventId = uuid();
     if (window.fbq) {
       // Same eventID is used in browser Pixel and server CAPI for deduplication.
-      window.fbq('trackSingle', pixelId, eventName, customData || {}, { eventID: eventId });
+      pixelIds.forEach(function (id) {
+        window.fbq('trackSingle', id, eventName, customData || {}, { eventID: eventId });
+      });
     }
     return capi(eventName, eventId, customData || {});
   }
